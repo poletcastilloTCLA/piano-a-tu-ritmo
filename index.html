@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="theme-color" content="#0d1620">
+<title>Piano a tu ritmo</title>
+<style>
+/* VOICE: paciente, tranquilo, de estudio nocturno
+   IDEA: un atril iluminado sobre un piano en penumbra; las notas bajan y te esperan
+   PICTURE: el escenario de notas que caen sobre el teclado, casi toda la pantalla
+   COLOUR/TYPE: tinta azul noche, coral mano derecha, celeste mano izquierda; serif y sans del sistema (sin recursos externos)
+   LAYOUT: barra fina de controles arriba, escenario a todo ancho, línea de estado abajo */
+:root{color-scheme:dark;--bg:#0d1620;--panel:#142231;--ink:#eef2f5;--mute:#8fa3b4;--rh:#ff7a59;--lh:#4fc3f7;--ok:#7be0a6;--bad:#ff4d6d;--line:#22364a}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;display:flex;flex-direction:column;overflow:hidden}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:12px max(3vw,14px)}
+h1{font:400 clamp(24px,3.4vw,34px)/1.05 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;margin:0}
+h1 small{display:block;font:14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--mute);margin-top:2px}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-left:auto;align-items:center}
+.seg{display:flex;background:var(--panel);border-radius:999px;padding:3px}
+button{font:600 14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:999px;min-height:40px;padding:0 14px;cursor:pointer}
+.seg button{border:0;background:none;color:var(--mute)}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+button:focus-visible{outline:2px solid var(--lh);outline-offset:2px}
+#mic[aria-pressed=true]{border-color:var(--ok);color:var(--ok)}
+.fig{position:relative;flex:1;min-height:280px}
+.fig canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none;user-select:none;-webkit-user-select:none}
+footer{display:flex;flex-wrap:wrap;gap:6px 18px;align-items:center;padding:10px max(3vw,14px);border-top:1px solid var(--line);font-size:14px;color:var(--mute)}
+#next{color:var(--ink);font-weight:600}
+.chip{display:inline-block;padding:0 8px;border-radius:6px;margin-left:4px;color:#0d1620;font-weight:700;white-space:nowrap}
+.bar{flex:1 1 120px;height:6px;background:var(--panel);border-radius:3px;overflow:hidden;min-width:90px}
+.bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .3s}
+#heard{color:var(--ok);white-space:nowrap}
+#msg{width:100%;font-size:13px}
+#msg:empty{display:none}
+.done{position:absolute;inset:0;display:none;place-items:center;background:rgba(13,22,32,.8);text-align:center;padding:20px}
+.done.on{display:grid}
+.done h2{font:400 46px/1.05 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,serif;margin:0 0 8px}
+.done p{color:var(--mute);margin:0 0 16px}
+@media (max-width:600px){header{padding:8px 12px;gap:8px}.ctl{margin-left:0}button{min-height:38px;padding:0 11px;font-size:13px}footer{padding:8px 12px}}
+@media (prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style></head><body>
+<header>
+  <h1>Para Elisa<small>Beethoven · compases 1–8 · partitura de ejemplo</small></h1>
+  <div class="ctl">
+    <div class="seg" role="group" aria-label="Mano a practicar">
+      <button data-h="B" aria-pressed="true">Ambas</button><button data-h="R" aria-pressed="false">Derecha</button><button data-h="L" aria-pressed="false">Izquierda</button>
+    </div>
+    <button id="mic" aria-pressed="false">Micrófono</button>
+    <button id="reset">Reiniciar</button>
+  </div>
+</header>
+<div class="fig" id="fig"><canvas id="cv" aria-label="Notas cayendo sobre un teclado de piano"></canvas>
+  <div class="done" id="done"><div><h2>¡Terminado!</h2><p id="sum"></p><button id="again">Tocar otra vez</button></div></div>
+</div>
+<footer>
+  <span id="next"></span>
+  <div class="bar"><i id="prog"></i></div>
+  <span id="stat"></span>
+  <span id="heard"></span>
+  <div id="msg">Toca las teclas resaltadas con clic o con el dedo. La música espera hasta que aciertes.</div>
+</footer>
+<script>
+{
+const $=id=>document.getElementById(id);
+const NN=['Do','Do♯','Re','Re♯','Mi','Fa','Fa♯','Sol','Sol♯','La','La♯','Si'];
+const nm=m=>NN[m%12]+(Math.floor(m/12)-1);
+const isB=m=>[1,3,6,8,10].includes(m%12);
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Partitura: [tiempo en semicorcheas, nota MIDI, duración, mano]
+const R='R',L='L';
+const fig1=t=>[[t,76,1,R],[t+1,75,1,R],[t+2,76,1,R],[t+3,71,1,R],[t+4,74,1,R],[t+5,72,1,R]];
+const arp=(t,b,m2,m3,top,rh)=>[[t,b,3,L],[t,top,2,R],[t+1,m2,1,L],[t+2,m3,1,L],...rh.map((n,i)=>[t+3+i,n,1,R])];
+const EV=[[0,76,1,R],[1,75,1,R],...fig1(2),
+  ...arp(8,45,52,57,69,[60,64,69]),...arp(14,40,52,56,71,[64,68,71]),...arp(20,45,52,57,72,[64,76,75]),
+  ...fig1(26),...arp(32,45,52,57,69,[60,64,69]),...arp(38,40,52,56,71,[64,72,71]),
+  [44,45,4,L],[44,69,4,R],[45,52,1,L],[46,57,1,L]];
+const TS=[...new Set(EV.map(e=>e[0]))].sort((a,b)=>a-b);
+const STEPS=TS.map(t=>EV.filter(e=>e[0]===t));
+const LO=36,HI=84;
+
+let hand='B',si=0,pos=-3,need=new Map(),got=new Set(),ok=0,bad=0,auto=null,muteUntil=0;
+const flash=new Map(),down=new Map();
+const practiced=e=>hand==='B'||e[3]===hand;
+
+/* ---------- sonido ---------- */
+let ac=null;
+function A(){try{if(!ac)ac=new (window.AudioContext||window.webkitAudioContext)();if(ac.state==='suspended')ac.resume()}catch(e){}return ac}
+function tone(m,d=1){
+  if(!ac)return;
+  const f=440*2**((m-69)/12),t=ac.currentTime,g=ac.createGain();
+  g.gain.setValueAtTime(0,t);g.gain.linearRampToValueAtTime(.2,t+.01);g.gain.exponentialRampToValueAtTime(.001,t+.7+d*.25);
+  g.connect(ac.destination);
+  for(const [ty,mul,v] of [['triangle',1,1],['sine',2,.35],['sine',3,.12]]){
+    const o=ac.createOscillator(),og=ac.createGain();o.type=ty;o.frequency.value=f*mul;og.gain.value=v;
+    o.connect(og).connect(g);o.start(t);o.stop(t+1.3+d*.25);
+  }
+}
+
+/* ---------- lógica de espera ---------- */
+function enter(){
+  clearTimeout(auto);
+  if(si>=STEPS.length){finish();return}
+  const st=STEPS[si];
+  need=new Map(st.filter(practiced).map(e=>[e[1],e[3]]));got=new Set();
+  ui();
+  if(!need.size)auto=setTimeout(()=>{playAuto(st);si++;enter()},RM?120:280);
+}
+function playAuto(st){
+  const a=st.filter(e=>!practiced(e));
+  if(a.length){a.forEach(e=>tone(e[1],e[2]));muteUntil=performance.now()+550}
+}
+function press(m,src){
+  if(src!=='mic')tone(m);
+  const st=STEPS[si];if(!st)return;
+  let hit=need.has(m)?m:null;
+  if(src==='mic'&&hit===null)for(const n of need.keys())if(Math.abs(n-m)===12&&!got.has(n))hit=n;
+  const now=performance.now();
+  if(hit!==null){
+    if(got.has(hit))return;
+    got.add(hit);flash.set(hit,{c:'ok',u:now+320});
+    if(got.size===need.size){ok++;playAuto(st);si++;enter()}else ui();
+  }else{
+    if(got.has(m))return;
+    bad++;flash.set(m,{c:'bad',u:now+420});ui();
+  }
+}
+function ui(){
+  const chips=[...need].filter(([m])=>!got.has(m)).sort((a,b)=>b[0]-a[0])
+    .map(([m,h])=>`<span class="chip" style="background:${h===R?'var(--rh)':'var(--lh)'}">${nm(m)}</span>`).join('');
+  $('next').innerHTML=si<STEPS.length?(chips?'Toca '+chips:'…'):'Fin';
+  $('prog').style.width=(100*si/STEPS.length)+'%';
+  $('stat').textContent=`${ok} aciertos · ${bad} errores`;
+}
+function finish(){
+  ui();
+  const p=ok+bad?Math.round(100*ok/(ok+bad)):100;
+  $('sum').textContent=`${ok} aciertos y ${bad} errores (${p}% de precisión).`;
+  $('done').classList.add('on');
+}
+function reset(){si=0;pos=-3;ok=0;bad=0;flash.clear();$('done').classList.remove('on');enter()}
+
+/* ---------- dibujo ---------- */
+const cv=$('cv'),cx=cv.getContext('2d');
+let W=0,H=0,dpr=1,ww=0,KH=0,hitY=0,keys=[],K={};
+function layout(){
+  dpr=window.devicePixelRatio||1;W=cv.clientWidth;H=cv.clientHeight;
+  cv.width=Math.round(W*dpr);cv.height=Math.round(H*dpr);
+  const whites=[];for(let m=LO;m<=HI;m++)if(!isB(m))whites.push(m);
+  ww=W/whites.length;KH=Math.max(90,Math.min(H*.32,ww*5.2));hitY=H-KH;
+  keys=whites.map((m,i)=>({m,x:i*ww,w:ww,b:false}));
+  for(let m=LO;m<=HI;m++)if(isB(m)){const wi=whites.indexOf(m-1);keys.push({m,x:(wi+1)*ww-ww*.31,w:ww*.62,b:true})}
+  K={};keys.forEach(k=>K[k.m]=k);
+  if(W<H&&W<600&&!micOn)$('msg').textContent='Gira el teléfono a horizontal para ver mejor el teclado.';
+}
+const ro=new ResizeObserver(layout);ro.observe(cv);
+
+function rr(x,y,w,h,r){cx.beginPath();if(cx.roundRect)cx.roundRect(x,y,w,h,r);else cx.rect(x,y,w,h)}
+function draw(){
+  const now=performance.now();
+  const target=si<STEPS.length?STEPS[si][0][0]:TS[TS.length-1]+4;
+  pos=RM?target:pos+(target-pos)*.14;
+  if(micOn)detect(now);
+  cx.setTransform(dpr,0,0,dpr,0,0);cx.clearRect(0,0,W,H);
+  if(!W){requestAnimationFrame(draw);return}
+  const U=Math.max(30,Math.min(68,hitY/7));
+  // carriles en cada Do y líneas de compás
+  cx.save();cx.beginPath();cx.rect(0,0,W,hitY);cx.clip();
+  cx.fillStyle='rgba(255,255,255,.035)';
+  keys.forEach(k=>{if(!k.b&&k.m%12===0)cx.fillRect(k.x,0,1,hitY)});
+  cx.fillStyle='rgba(255,255,255,.08)';
+  for(let t=2;t<=50;t+=6){const y=hitY-(t-pos)*U;if(y>0&&y<hitY)cx.fillRect(0,y,W,1)}
+  // notas
+  const cur=si<STEPS.length?STEPS[si][0][0]:1e9;
+  cx.font='600 11px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';cx.textAlign='center';
+  for(const e of EV){
+    const k=K[e[1]];if(!k)continue;
+    const yb=hitY-(e[0]-pos)*U,h=e[2]*U-4,yt=yb-h;
+    if(yt>hitY||yb<0)continue;
+    const done=e[0]<cur||(e[0]===cur&&got.has(e[1]));
+    cx.globalAlpha=done?.22:practiced(e)?1:.38;
+    cx.fillStyle=e[3]===R?'#ff7a59':'#4fc3f7';
+    rr(k.x+1.5,yt,k.w-3,h,Math.min(6,k.w/4));cx.fill();
+    if(e[0]===cur&&need.has(e[1])&&!got.has(e[1])){cx.globalAlpha=1;cx.strokeStyle='#fff';cx.lineWidth=2;cx.stroke()}
+    if(k.w>=22&&h>=18&&!done){cx.globalAlpha=1;cx.fillStyle='#0d1620';cx.fillText(NN[e[1]%12],k.x+k.w/2,yb-6)}
+  }
+  cx.globalAlpha=1;cx.restore();
+  // línea de golpe
+  const gr=cx.createLinearGradient(0,hitY-18,0,hitY);gr.addColorStop(0,'rgba(123,224,166,0)');gr.addColorStop(1,'rgba(123,224,166,.28)');
+  cx.fillStyle=gr;cx.fillRect(0,hitY-18,W,18);cx.fillStyle='#7be0a6';cx.fillRect(0,hitY-2,W,2);
+  // teclado
+  const held=new Set(down.values());
+  for(const pass of [false,true])for(const k of keys){
+    if(k.b!==pass)continue;
+    const kh=k.b?KH*.62:KH,f=flash.get(k.m),live=f&&f.u>now;
+    let c=k.b?'#151a20':'#e9edf0';
+    if(need.has(k.m)&&!got.has(k.m))c=need.get(k.m)===R?(k.b?'#c4553b':'#ffb39f'):(k.b?'#2a8fbd':'#a8e2fb');
+    if(live)c=f.c==='ok'?'#7be0a6':'#ff4d6d';
+    else if(held.has(k.m))c=k.b?'#3a4350':'#c9d1d8';
+    cx.fillStyle=c;rr(k.x+(k.b?0:.75),hitY,k.w-(k.b?0:1.5),kh,[0,0,4,4]);cx.fill();
+    if(!k.b&&k.m%12===0&&k.w>=18){cx.fillStyle='#6b7a88';cx.font='600 10px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif';cx.fillText('Do'+(k.m/12-1),k.x+k.w/2,H-8)}
+  }
+  requestAnimationFrame(draw);
+}
+
+/* ---------- entrada táctil / clic ---------- */
+function keyAt(x,y){
+  if(y<hitY)return null;
+  for(const k of keys)if(k.b&&y<hitY+KH*.62&&x>=k.x&&x<k.x+k.w)return k.m;
+  for(const k of keys)if(!k.b&&x>=k.x&&x<k.x+k.w)return k.m;
+  return null;
+}
+cv.addEventListener('pointerdown',ev=>{
+  A();const r=cv.getBoundingClientRect(),m=keyAt(ev.clientX-r.left,ev.clientY-r.top);
+  if(m===null)return;ev.preventDefault();
+  try{cv.setPointerCapture(ev.pointerId)}catch(e){}
+  down.set(ev.pointerId,m);press(m,'tap');
+});
+for(const t of ['pointerup','pointercancel','lostpointercapture'])cv.addEventListener(t,ev=>down.delete(ev.pointerId));
+
+/* ---------- micrófono (detección de una nota a la vez) ---------- */
+let micOn=false,stream=null,an=null,buf=null,cand=-1,stable=0,last=-1,lvl=0;
+async function micStart(){
+  A(); // iOS: el audio debe iniciarse dentro del toque, antes de cualquier await
+  try{
+    if(!navigator.mediaDevices?.getUserMedia)throw new Error('sin API');
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    if(ac.state==='suspended')await ac.resume();
+    const src=ac.createMediaStreamSource(stream);an=ac.createAnalyser();an.fftSize=2048;src.connect(an);
+    buf=new Float32Array(an.fftSize);micOn=true;$('mic').setAttribute('aria-pressed','true');
+    $('msg').textContent='Micrófono activo: toca en tu piano. Por ahora reconoce una nota a la vez; los acordes, tócalos arpegiados.';
+  }catch(e){
+    $('msg').textContent=window.self!==window.top
+      ?'Esta vista bloquea el micrófono. Abre la página desde su dirección propia (GitHub Pages) para usarlo.'
+      :'No se pudo acceder al micrófono. Revisa el permiso del navegador (en iPhone: Ajustes › Safari › Micrófono) y vuelve a intentarlo.';
+  }
+}
+function micStop(){micOn=false;stream?.getTracks().forEach(t=>t.stop());stream=null;$('mic').setAttribute('aria-pressed','false');$('heard').textContent=''}
+function pitch(b,sr){
+  const minL=Math.floor(sr/1100),maxL=Math.min(Math.floor(sr/70),b.length>>1),N=b.length-maxL-1,c=new Float32Array(maxL+2);
+  let e0=0;for(let i=0;i<N;i++)e0+=b[i]*b[i];
+  let mx=0;
+  for(let l=minL;l<=maxL+1;l++){let s=0,e=0;for(let i=0;i<N;i++){const v=b[i+l];s+=b[i]*v;e+=v*v}c[l]=2*s/(e0+e+1e-9);if(c[l]>mx)mx=c[l]}
+  if(mx<.6)return 0;
+  for(let l=minL+1;l<=maxL;l++)if(c[l]>=.9*mx&&c[l]>=c[l-1]&&c[l]>=c[l+1]){
+    const a=c[l-1],bb=c[l],d=c[l+1],den=a-2*bb+d,sh=den?(a-d)/(2*den):0;return sr/(l+sh)
+  }
+  return 0;
+}
+function detect(now){
+  an.getFloatTimeDomainData(buf);
+  let r=0;for(const v of buf)r+=v*v;r=Math.sqrt(r/buf.length);
+  const onset=r>lvl*1.6+.004;lvl=lvl*.8+r*.2;
+  if(r<.008){cand=-1;stable=0;last=-1;return}
+  if(onset)last=-1;
+  const f=pitch(buf,ac.sampleRate);if(!f)return;
+  const m=Math.round(69+12*Math.log2(f/440));
+  $('heard').textContent='Oigo: '+nm(m);
+  if(m===cand)stable++;else{cand=m;stable=1}
+  if(stable>=3&&m!==last&&now>muteUntil){last=m;press(m,'mic')}
+}
+
+/* ---------- controles ---------- */
+document.querySelectorAll('.seg button').forEach(b=>b.addEventListener('click',()=>{
+  A();hand=b.dataset.h;document.querySelectorAll('.seg button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));reset();
+}));
+$('reset').addEventListener('click',()=>{A();reset()});
+$('again').addEventListener('click',()=>{A();reset()});
+$('mic').addEventListener('click',()=>{micOn?micStop():micStart()});
+
+enter();requestAnimationFrame(draw);
+}
+</script>
+</body></html>
